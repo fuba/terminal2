@@ -57,6 +57,7 @@ final class Workspace: ObservableObject {
         }
         Task { await refreshDiscovery() }
         terminals.restore(origin: configuration.terminalsOrigin)
+        if terminals.client != nil { Task { await connectTerminalsWorkspace() } }
     }
 
     private func configurationChanged() {

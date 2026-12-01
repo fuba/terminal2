@@ -6,6 +6,46 @@ import TerminalCore
 
 final class TerminalsIntegrationTests: XCTestCase {
     @MainActor
+    func testRealBatchRestoresEveryShellAndConnectsBackgroundTabsWithoutDuplicates() async throws {
+        guard let origin = ProcessInfo.processInfo.environment["TERMINALS_TEST_ORIGIN"] else { throw XCTSkip("Set TERMINALS_TEST_ORIGIN to an isolated Terminals local-auth hub") }
+        let client = try TerminalsClient(profile: TerminalsProfile(origin: origin, token: ""))
+        _ = try await client.terminals()
+        let hosts = try await client.hosts()
+        let host = try XCTUnwrap(hosts.first { $0.canOpenShell })
+        let first = try await client.open(.local(host: host.id), cols: 80, rows: 24)
+        let second = try await client.open(.local(host: host.id), cols: 80, rows: 24)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let workspace = Workspace(configurationURL: directory.appendingPathComponent("config.json"))
+        defer { workspace.shutdown() }
+        let store = TerminalsWorkspace(client: client)
+        let batch = try await store.openAll(configuration: workspace.configuration)
+        do {
+            XCTAssertTrue(batch.failures.isEmpty, batch.failures.joined(separator: "\n"))
+            XCTAssertTrue(batch.records.contains { $0.id == first.id })
+            XCTAssertTrue(batch.records.contains { $0.id == second.id })
+            XCTAssertTrue(batch.records.contains { if case .tmux = $0.target { return true }; return false })
+            let attached = workspace.attachTerminals(batch.records, client: client)
+            attached.forEach { $0.reconnectTerminals(client: client) }
+            try await waitUntil { attached.allSatisfy { $0.running } }
+            for session in attached { session.terminal.send(txt: "printf 'BATCH_%s\\n' 'READY'\r") }
+            try await waitUntil { attached.allSatisfy { $0.terminal.visibleRowsText(0..<$0.rows).joined().contains("BATCH_READY") } }
+            let repeated = try await store.openAll(configuration: workspace.configuration)
+            XCTAssertEqual(Set(repeated.records.map(\.id)), Set(batch.records.map(\.id)))
+            let again = workspace.attachTerminals(repeated.records, client: client)
+            XCTAssertEqual(again.map(\.id), attached.map(\.id))
+            XCTAssertTrue(again.allSatisfy { $0.running })
+            XCTAssertEqual(workspace.sessions.count, batch.records.count)
+        } catch {
+            for record in batch.records { try? await client.delete(record.id) }
+            throw error
+        }
+        workspace.shutdown()
+        for record in batch.records { try await client.delete(record.id) }
+    }
+
+    @MainActor
     private func waitUntil(_ predicate: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(10)
         while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
@@ -39,6 +79,18 @@ final class TerminalsIntegrationTests: XCTestCase {
             session.terminal.send(txt: "stty size; printf 'T2_REMOTE_%s_OK\\n' '日本語'\r")
             try await waitUntil { session.terminal.visibleRowsText(0..<session.rows).joined().contains(marker) }
             XCTAssertTrue(session.terminal.visibleRowsText(0..<session.rows).joined().contains("27 93"))
+            let window = NSWindow(contentRect: session.terminal.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = session.terminal
+            defer { window.close() }
+            session.terminal.send(txt: #"python3 -c 'import os,tty; tty.setraw(0); os.write(1,b"\x1b[?1000h\x1b[?1006h"); data=b""; exec("while not data.endswith(b\"m\"):\n data+=os.read(0,1)"); os.write(1,b"\x1b[?1000l\x1b[?1006lREMOTE_MOUSE_"+data.hex().encode())'"# + "\r")
+            try await waitUntil { session.terminal.currentMouseMode != .off }
+            let point = NSPoint(x: 4, y: session.terminal.bounds.maxY - 5)
+            for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                if type == .leftMouseDown { session.terminal.mouseDown(with: event) }
+                else { session.terminal.mouseUp(with: event) }
+            }
+            try await waitUntil { session.terminal.visibleRowsText(0..<session.rows).joined().contains("REMOTE_MOUSE_1b5b3c303b313b314d1b5b3c303b313b316d") }
             session.close()
             let detached = try await client.terminals()
             XCTAssertFalse(try XCTUnwrap(detached.first { $0.id == record.id }).ended)

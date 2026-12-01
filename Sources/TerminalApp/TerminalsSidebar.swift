@@ -16,9 +16,11 @@ struct TerminalsSidebar: View {
             HStack {
                 Text("Terminals Workspace").fontWeight(.semibold)
                 Spacer()
-                if store.refreshing { ProgressView().controlSize(.small) }
+                if store.refreshing || store.connectingAll { ProgressView().controlSize(.small) }
             }.foregroundStyle(.secondary).padding(.top, 10)
             if store.client != nil {
+                Button("Workspace にまとめて接続") { Task { await workspace.connectTerminalsWorkspace() } }
+                    .disabled(store.connectingAll || store.opening || store.signingIn)
                 Text("開いている端末").foregroundStyle(.secondary)
                 if matchingRecords.isEmpty && !store.refreshing && store.error == nil {
                     Text(query.isEmpty ? "開いている端末はありません" : "一致する端末はありません")
@@ -32,7 +34,7 @@ struct TerminalsSidebar: View {
                             Spacer(minLength: 0)
                         }.frame(minHeight: 24).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).disabled(store.refreshing)
+                    .buttonStyle(.plain).disabled(store.refreshing || store.connectingAll || store.opening || store.signingIn)
                     .contextMenu {
                         Button("再接続") { workspace.open(.terminals(origin: store.client?.profile.origin ?? "", record: record)) }
                         Button("サーバーの端末を終了…", role: .destructive) {
@@ -40,6 +42,7 @@ struct TerminalsSidebar: View {
                             closing = record
                         }
                     }
+                    .disabled(store.connectingAll || store.opening || store.signingIn)
                 }
                 Text("接続先").foregroundStyle(.secondary).padding(.top, 4)
                 ForEach(store.hosts) { host in
@@ -60,6 +63,7 @@ struct TerminalsSidebar: View {
             }
             Button(store.client == nil ? "Terminals にログイン…" : "再ログイン…") { workspace.showingTerminalsLogin = true; workspace.windowController?.showWindow(nil) }
                 .buttonStyle(.plain).foregroundStyle(.secondary).frame(minHeight: 24)
+                .disabled(store.connectingAll || store.opening || store.signingIn)
             if let error = store.error {
                 Text(error).foregroundStyle(.secondary).textSelection(.enabled)
             }
@@ -84,7 +88,7 @@ struct TerminalsSidebar: View {
             }
         } label: {
             Label(name, systemImage: symbol).frame(maxWidth: .infinity, minHeight: 24, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(store.opening)
+        }.buttonStyle(.plain).disabled(store.opening || store.connectingAll || store.signingIn)
     }
 }
 
@@ -98,8 +102,14 @@ struct TerminalsSettings: View {
             }
             Button("Workspace を開く") { workspace.showTerminalsWorkspace() }
             Button(store.client == nil ? "Terminals にログイン…" : "再ログイン…") { workspace.showingTerminalsLogin = true; workspace.windowController?.showWindow(nil) }
+                .disabled(store.connectingAll || store.opening || store.signingIn)
             if store.client != nil {
-                Button("一覧を更新") { Task { await store.refresh() } }.disabled(store.refreshing)
+                HStack {
+                    Button("Workspace にまとめて接続") { Task { await workspace.connectTerminalsWorkspace() } }
+                        .disabled(store.connectingAll || store.opening || store.signingIn)
+                    if store.connectingAll { ProgressView().controlSize(.small) }
+                }
+                Button("一覧を更新") { Task { await store.refresh() } }.disabled(store.refreshing || store.connectingAll)
             }
             if let error = store.error { Text(error).foregroundStyle(.secondary).textSelection(.enabled) }
         }

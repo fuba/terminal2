@@ -58,7 +58,7 @@ private final class ProcessBridge: LocalProcessDelegate {
 @MainActor
 final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalViewDelegate {
     let id = UUID()
-    let target: LaunchTarget
+    private(set) var target: LaunchTarget
     let terminal: NativeTerminalView
     @Published var title: String
     @Published var directory: String
@@ -81,6 +81,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
     private var terminalsStream: TerminalsStream?
     private var displaySize = (cols: 80, rows: 24)
     private var synchronizingScreen = false
+    private(set) var connectingTerminals = false
 
     init(target: LaunchTarget, configuration: Configuration, directory: String? = nil, terminalsClient: TerminalsClient? = nil) {
         self.target = target
@@ -201,17 +202,30 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
     }
 
     func reconnectTerminals(client: TerminalsClient) {
-        guard target.isTerminals, !closed else { return }
+        guard target.isTerminals, !closed, !running, !connectingTerminals else { return }
+        if !started { displaySize = (columns, rows) }
+        started = true
         terminalsClient = client
         terminalsStream?.disconnect()
         error = nil
         startTerminals()
     }
 
+    func replaceTerminalsRecord(_ record: TerminalsRecord, origin: String) {
+        guard case .terminals(let oldOrigin, let previous) = target,
+              origin == oldOrigin, previous.target == record.target, previous != record else { return }
+        if previous.id != record.id {
+            terminalsStream?.disconnect(); terminalsStream = nil
+            running = false; connectingTerminals = false
+        }
+        target = .terminals(origin: origin, record: record)
+        title = record.displayName
+    }
+
     private func startTerminals() {
         guard case .terminals(let origin, let record) = target, let client = terminalsClient,
               client.profile.origin == origin else { return }
-        running = false; status = "Terminals に接続中…"
+        running = false; connectingTerminals = true; status = "Terminals に接続中…"
         do {
             let stream = try client.connect(record.id)
             terminalsStream = stream
@@ -226,20 +240,20 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
                     self.synchronizingScreen = false
                 case .bytes(let bytes): self.receive(bytes)
                 case .ready:
-                    self.running = true; self.status = ""
+                    self.running = true; self.connectingTerminals = false; self.status = ""
                     stream?.resize(cols: self.displaySize.cols, rows: self.displaySize.rows)
                 case .closed(let code):
-                    self.running = false
+                    self.running = false; self.connectingTerminals = false
                     switch code {
                     case 4001: self.status = "別のクライアントに操作が移りました"
                     case 1000: self.status = "サーバーの端末は終了しました"
                     default: self.status = "接続が終了しました（\(code)）"
                     }
-                case .failed(let message): self.running = false; self.status = message
+                case .failed(let message): self.running = false; self.connectingTerminals = false; self.status = message
                 }
             }
             stream.start()
-        } catch { status = error.localizedDescription }
+        } catch { connectingTerminals = false; status = error.localizedDescription }
     }
     private func cleanupSocket() {
         if let folder = socketDirectory { try? FileManager.default.removeItem(at: folder); socketDirectory = nil }
@@ -362,13 +376,17 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
 final class NativeTerminalView: TerminalView {
     weak var session: TerminalSession?
     nonisolated let serverHandlesQueries: Bool
+    private var pendingMousePress: NSEvent?
+    private var forwardingPointerInput = false
     init(frame: NSRect, options: TerminalOptions, serverHandlesQueries: Bool = false) {
         self.serverHandlesQueries = serverHandlesQueries
         super.init(frame: frame, options: options)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
-        if !serverHandlesQueries { super.send(source: source, data: data) }
+        // SwiftTerm shares this callback between parser replies and native pointer input.
+        let userPointerInput = Thread.isMainThread && MainActor.assumeIsolated { forwardingPointerInput }
+        if !serverHandlesQueries || userPointerInput { super.send(source: source, data: data) }
     }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
@@ -384,19 +402,59 @@ final class NativeTerminalView: TerminalView {
     override func rightMouseDragged(with event: NSEvent) {}
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        let previous = allowMouseReporting
-        allowMouseReporting = false
-        super.mouseDown(with: event)
-        allowMouseReporting = previous
+        pendingMousePress = nil
+        if allowMouseReporting, currentMouseMode != .off, event.clickCount == 1,
+           event.modifierFlags.intersection([.shift, .command]).isEmpty {
+            // Wait for the gesture to distinguish a TUI click from local text selection.
+            pendingMousePress = event
+        } else {
+            withLocalSelection { super.mouseDown(with: event) }
+        }
     }
     override func mouseDragged(with event: NSEvent) {
-        let previous = allowMouseReporting; allowMouseReporting = false
-        super.mouseDragged(with: event); allowMouseReporting = previous
+        if let press = pendingMousePress {
+            guard moved(from: press, to: event) else { return }
+            pendingMousePress = nil
+            withLocalSelection { super.mouseDown(with: press) }
+        }
+        withLocalSelection { super.mouseDragged(with: event) }
     }
     override func mouseUp(with event: NSEvent) {
-        let previous = allowMouseReporting; allowMouseReporting = false
-        super.mouseUp(with: event); allowMouseReporting = previous
+        if let press = pendingMousePress {
+            pendingMousePress = nil
+            if moved(from: press, to: event) {
+                withLocalSelection { super.mouseDown(with: press); super.mouseUp(with: event) }
+            } else {
+                withPointerInput { super.mouseDown(with: press); super.mouseUp(with: event) }
+            }
+        } else {
+            withLocalSelection { super.mouseUp(with: event) }
+        }
     }
+    private func moved(from press: NSEvent, to release: NSEvent) -> Bool {
+        hypot(press.locationInWindow.x - release.locationInWindow.x, press.locationInWindow.y - release.locationInWindow.y) >= 3
+    }
+    private func withLocalSelection(_ action: () -> Void) {
+        let previous = allowMouseReporting
+        allowMouseReporting = false
+        defer { allowMouseReporting = previous }
+        action()
+    }
+    private func withPointerInput(_ action: () -> Void) {
+        let previous = forwardingPointerInput
+        forwardingPointerInput = true
+        defer { forwardingPointerInput = previous }
+        action()
+    }
+    func forwardScrollWheel(with event: NSEvent) {
+        withPointerInput { super.scrollWheel(with: event) }
+    }
+    func forwardMouseMoved(with event: NSEvent) {
+        withPointerInput { super.mouseMoved(with: event) }
+    }
+    override func otherMouseDown(with event: NSEvent) { withPointerInput { super.otherMouseDown(with: event) } }
+    override func otherMouseDragged(with event: NSEvent) { withPointerInput { super.otherMouseDragged(with: event) } }
+    override func otherMouseUp(with event: NSEvent) { withPointerInput { super.otherMouseUp(with: event) } }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         sender.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ? .copy : []
     }
