@@ -54,6 +54,7 @@ struct TabStrip: View {
                 Button("シェルを追加…") { workspace.addShell() }
                 Divider()
                 Button("SSH 接続…", systemImage: "network") { workspace.showingConnect = true }
+                Button("Terminals Workspace を開く", systemImage: "rectangle.connected.to.line.below") { workspace.showTerminalsWorkspace() }
                 Button("接続を選ぶ…", systemImage: "list.bullet") { workspace.showingPicker = true }
             } label: { Image(systemName: "chevron.down").frame(width: 28, height: 28) }
                 .menuStyle(.borderlessButton).fixedSize().help("新しいセッション")
@@ -97,13 +98,13 @@ struct TabButton: View {
 
 struct ConnectionSidebar: View {
     @ObservedObject var workspace: Workspace
-    @State private var query = ""
+    private var query: String { workspace.connectionQuery }
     @State private var hovered: String?
     private func matches(_ name: String) -> Bool { query.isEmpty || name.localizedCaseInsensitiveContains(query) }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                TextField("接続を検索", text: $query).textFieldStyle(.roundedBorder)
+                TextField("接続を検索", text: $workspace.connectionQuery).textFieldStyle(.roundedBorder)
                 Button { Task { await workspace.refreshDiscovery() } } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 24) }
                     .buttonStyle(.plain).help("再読み込み")
                 Button { workspace.sidebarVisible = false } label: { Image(systemName: "xmark").frame(width: 22, height: 24) }
