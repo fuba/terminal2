@@ -15,9 +15,13 @@ struct WorkspaceView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .preferredColorScheme(NSColor(hex: workspace.configuration.background).isLight ? .light : .dark)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await workspace.terminals.refresh() }
+        }
         .sheet(isPresented: $workspace.showingConnect) { ConnectSheet(workspace: workspace) }
         .sheet(isPresented: $workspace.showingBookmark) { BookmarkSheet(workspace: workspace) }
         .sheet(isPresented: $workspace.showingPicker) { ConnectionPicker(workspace: workspace) }
+        .sheet(isPresented: $workspace.showingTerminalsLogin) { TerminalsLoginSheet(workspace: workspace, store: workspace.terminals) }
         .alert("Terminal2", isPresented: Binding(get: { workspace.error != nil }, set: { if !$0 { workspace.error = nil } })) {
             Button("OK") { workspace.error = nil }
         } message: { Text(workspace.error ?? "") }
@@ -77,7 +81,7 @@ struct TabButton: View {
             }.buttonStyle(.plain)
             Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 24) }
                 .buttonStyle(.plain).foregroundStyle(.secondary).help("タブを閉じる")
-                .accessibilityLabel("\(session.title) を閉じる")
+                .accessibilityLabel("\(session.title) を" + (session.target.isTerminals ? "切断する" : "閉じる"))
         }
         .padding(.leading, 10).padding(.trailing, 3).padding(.vertical, 4)
         .glassEffect(selected ? .regular : .identity, in: .rect(cornerRadius: 8))
@@ -112,6 +116,7 @@ struct ConnectionSidebar: View {
                         heading("お気に入り")
                         ForEach(favorites) { row($0, pinned: true) }
                     }
+                    TerminalsSidebar(workspace: workspace, store: workspace.terminals, query: query)
                     heading("SSH")
                     ForEach(workspace.sshProfiles.filter { matches($0.name) }) { row(.ssh($0)) }
                     Button { workspace.showingConnect = true } label: { Label("接続を追加…", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3) }

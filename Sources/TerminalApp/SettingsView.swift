@@ -62,6 +62,7 @@ struct SettingsView: View {
                 .tabItem { Label("キー割り当て", systemImage: "command") }
 
             Form {
+                TerminalsSettings(workspace: workspace, store: workspace.terminals)
                 Section("SSH 接続先") {
                     ForEach(workspace.configuration.sshProfiles) { profile in
                         HStack {

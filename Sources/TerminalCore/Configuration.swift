@@ -19,9 +19,11 @@ public struct Configuration: Codable, Equatable {
     public var sshProfiles: [SSHProfile] = []
     public var bookmarks: [Bookmark] = []
     public var favorites: [String] = []
+    public var terminalsOrigin: String?
+    public var terminalsIssuer: String?
 
     public init() {}
-    enum CodingKeys: String, CodingKey { case shell, fontFamily, fontSize, scrollback, columns, rows, opacity, foreground, background, optionAsMeta, useMetal, hotkey, sshProfiles, bookmarks, favorites, localShells, keyBindings, ansiColors }
+    enum CodingKeys: String, CodingKey { case shell, fontFamily, fontSize, scrollback, columns, rows, opacity, foreground, background, optionAsMeta, useMetal, hotkey, sshProfiles, bookmarks, favorites, localShells, keyBindings, ansiColors, terminalsOrigin, terminalsIssuer }
     public init(from decoder: Decoder) throws {
         self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,6 +45,8 @@ public struct Configuration: Codable, Equatable {
         sshProfiles = try c.decodeIfPresent([SSHProfile].self, forKey: .sshProfiles) ?? []
         bookmarks = try c.decodeIfPresent([Bookmark].self, forKey: .bookmarks) ?? []
         favorites = try c.decodeIfPresent([String].self, forKey: .favorites) ?? []
+        terminalsOrigin = try c.decodeIfPresent(String.self, forKey: .terminalsOrigin)
+        terminalsIssuer = try c.decodeIfPresent(String.self, forKey: .terminalsIssuer)
     }
 
     public func validated() throws -> Configuration {
@@ -85,7 +89,10 @@ public struct Configuration: Codable, Equatable {
                 throw TerminalError.message("ブックマークには command と ssh のどちらか一方を指定してください。")
             }
         }
-        return self
+        var result = self
+        if let terminalsOrigin { result.terminalsOrigin = try TerminalsProfile(origin: terminalsOrigin, token: "configuration").validated().origin }
+        if let terminalsIssuer { result.terminalsIssuer = try TerminalsOAuthMetadata.origin(terminalsIssuer) }
+        return result
     }
     public static func isColor(_ value: String) -> Bool {
         value.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil

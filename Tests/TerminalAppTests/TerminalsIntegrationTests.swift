@@ -1,0 +1,119 @@
+import XCTest
+import AppKit
+import SwiftTerm
+import TerminalCore
+@testable import TerminalApp
+
+final class TerminalsIntegrationTests: XCTestCase {
+    @MainActor
+    private func waitUntil(_ predicate: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(predicate())
+        if !predicate() { throw TerminalError.message("Terminals integration timed out") }
+    }
+
+    @MainActor
+    func testRealWorkspacePTYReconnectResizeTakeoverAndDelete() async throws {
+        guard let origin = ProcessInfo.processInfo.environment["TERMINALS_TEST_ORIGIN"] else {
+            throw XCTSkip("Set TERMINALS_TEST_ORIGIN to an isolated Terminals local-auth hub")
+        }
+        let client = try TerminalsClient(profile: TerminalsProfile(origin: origin, token: ""))
+        _ = try await client.terminals()
+        let hosts = try await client.hosts()
+        let host = try XCTUnwrap(hosts.first { $0.canOpenShell })
+        _ = try await client.sshProfiles()
+        let record = try await client.open(.local(host: host.id), cols: 80, rows: 24)
+        var configuration = Configuration(); configuration.useMetal = false
+        let session = TerminalSession(target: .terminals(origin: origin, record: record), configuration: configuration, terminalsClient: client)
+        let restored = TerminalSession(target: session.target, configuration: configuration, terminalsClient: client)
+        defer { session.close(); restored.close() }
+        do {
+            session.start(configuration: configuration)
+            try await waitUntil { session.running }
+            session.terminal.resize(cols: 510, rows: 260)
+            XCTAssertEqual(session.columns, 500)
+            XCTAssertEqual(session.rows, 250)
+            session.terminal.resize(cols: 93, rows: 27)
+            let marker = "T2_REMOTE_日本語_OK"
+            session.terminal.send(txt: "stty size; printf 'T2_REMOTE_%s_OK\\n' '日本語'\r")
+            try await waitUntil { session.terminal.visibleRowsText(0..<session.rows).joined().contains(marker) }
+            XCTAssertTrue(session.terminal.visibleRowsText(0..<session.rows).joined().contains("27 93"))
+            session.close()
+            let detached = try await client.terminals()
+            XCTAssertFalse(try XCTUnwrap(detached.first { $0.id == record.id }).ended)
+            restored.start(configuration: configuration)
+            try await waitUntil { restored.running && restored.terminal.visibleRowsText(0..<restored.rows).joined().contains(marker) }
+            let replacement = try client.connect(record.id)
+            defer { replacement.disconnect() }
+            replacement.start()
+            try await waitUntil { replacement.ready && !restored.running }
+            XCTAssertEqual(restored.status, "別のクライアントに操作が移りました")
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertFalse(restored.running)
+            try await client.delete(record.id)
+            let remaining = try await client.terminals()
+            XCTAssertFalse(remaining.contains { $0.id == record.id })
+        } catch {
+            try? await client.delete(record.id)
+            throw error
+        }
+    }
+
+    @MainActor
+    func testRealTmuxTerminalCanBeReopenedWithoutCreatingAnotherRecord() async throws {
+        guard let origin = ProcessInfo.processInfo.environment["TERMINALS_TEST_ORIGIN"] else { throw XCTSkip("Set TERMINALS_TEST_ORIGIN to an isolated Terminals local-auth hub") }
+        let client = try TerminalsClient(profile: TerminalsProfile(origin: origin, token: ""))
+        _ = try await client.terminals()
+        let hosts = try await client.hosts()
+        let host = try XCTUnwrap(hosts.first { $0.online && !$0.sessions.isEmpty })
+        let tmux = try XCTUnwrap(host.sessions.first)
+        let target = TerminalsTarget.tmux(host: host.id, session: tmux.id)
+        let record = try await client.open(target, cols: 80, rows: 24)
+        do {
+            let stream = try client.connect(record.id)
+            var output = Data()
+            stream.onEvent = { if case .bytes(let bytes) = $0 { output.append(bytes) } }
+            stream.start()
+            defer { stream.disconnect() }
+            try await waitUntil { stream.ready }
+            stream.send(Data("printf 'T2_TMUX_%s\\n' 'OK'\r".utf8))
+            try await waitUntil { String(decoding: output, as: UTF8.self).contains("T2_TMUX_OK") }
+            stream.disconnect()
+            let existing = try await client.open(target, cols: 80, rows: 24)
+            XCTAssertEqual(existing.id, record.id)
+            try await client.delete(record.id)
+            let nextHosts = try await client.hosts()
+            XCTAssertTrue(nextHosts.contains { $0.sessions.contains { $0.id == tmux.id } })
+        } catch {
+            try? await client.delete(record.id)
+            throw error
+        }
+    }
+
+    @MainActor
+    func testRemoteParserSuppressesQueriesButStillForwardsUserInput() async throws {
+        let delegate = InputCapture()
+        let view = NativeTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 400), options: TerminalOptions(cols: 80, rows: 24), serverHandlesQueries: true)
+        view.terminalDelegate = delegate
+        view.feed(text: "\u{1b}[6n\u{1b}[c\u{1b}]10;?\u{07}")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(delegate.bytes.isEmpty)
+        view.send(txt: "日本語\r")
+        try await waitUntil { !delegate.bytes.isEmpty }
+        XCTAssertEqual(delegate.bytes, Data("日本語\r".utf8))
+    }
+}
+
+@MainActor
+private final class InputCapture: TerminalViewDelegate {
+    var bytes = Data()
+    func send(source: TerminalView, data: ArraySlice<UInt8>) { bytes.append(contentsOf: data) }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func scrolled(source: TerminalView, position: Double) {}
+    func clipboardCopy(source: TerminalView, content: Data) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
