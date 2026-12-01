@@ -22,13 +22,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         hotkey.onPress = { [weak self] in self?.toggleWindow() }
         updateHotkey()
         profilingTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in Diagnostics.recordPerformance() }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel]) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel, .mouseMoved]) { [weak self] event in
             if event.type == .scrollWheel, event.modifierFlags.contains(.shift),
                let terminal = self?.workspace.selected?.terminal, event.window === terminal.window,
                terminal.bounds.contains(terminal.convert(event.locationInWindow, from: nil)) {
                 let lines = min(64, max(1, Int(abs(event.scrollingDeltaY) / (event.hasPreciseScrollingDeltas ? 10 : 1))))
                 if event.scrollingDeltaY > 0 { terminal.scrollUp(lines: lines) }
                 else if event.scrollingDeltaY < 0 { terminal.scrollDown(lines: lines) }
+                return nil
+            }
+            if event.type == .scrollWheel || event.type == .mouseMoved,
+               let terminal = self?.workspace.selected?.terminal, terminal.serverHandlesQueries,
+               event.window === terminal.window, terminal.bounds.contains(terminal.convert(event.locationInWindow, from: nil)) {
+                if event.type == .scrollWheel { terminal.forwardScrollWheel(with: event) }
+                else { terminal.forwardMouseMoved(with: event) }
                 return nil
             }
             guard event.type == .keyDown else { return event }
@@ -139,6 +146,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let raw = menuItem.representedObject as? String, let action = ShortcutAction(rawValue: raw) else { return true }
+        if action == .connectTerminalsWorkspace {
+            let store = workspace.terminals
+            return action.allows(shortcutContext) && store.client != nil && !store.connectingAll && !store.opening && !store.signingIn
+        }
         return action.allows(shortcutContext)
     }
 
@@ -159,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .newSSH: terminalWindow.showWindow(nil); workspace.showingConnect = true
         case .connectionPicker: terminalWindow.showWindow(nil); workspace.showingPicker = true
         case .openTerminalsWorkspace: workspace.showTerminalsWorkspace()
+        case .connectTerminalsWorkspace: Task { await workspace.connectTerminalsWorkspace() }
         case .toggleSidebar: workspace.sidebarVisible.toggle()
         case .find: workspace.showingSearch = true
         case .searchNext: workspace.searchHandler?(false)
@@ -225,7 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         app.addItem(servicesItem); NSApp.servicesMenu = services
         app.addItem(.separator()); add(.hideApp, to: app); add(.quitApp, to: app)
         let file = menu("ファイル")
-        for action in [ShortcutAction.newTab, .newSSH, .openTerminalsWorkspace, .connectionPicker, .closeTab, .toggleLog, .showLogs] { add(action, to: file) }
+        for action in [ShortcutAction.newTab, .newSSH, .openTerminalsWorkspace, .connectTerminalsWorkspace, .connectionPicker, .closeTab, .toggleLog, .showLogs] { add(action, to: file) }
         let edit = menu("編集")
         for action in [ShortcutAction.copy, .paste, .selectAll] { add(action, to: edit) }
         edit.addItem(.separator()); add(.find, to: edit)

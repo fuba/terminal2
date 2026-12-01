@@ -29,7 +29,7 @@ public enum ShortcutContext: CaseIterable { case terminal, search, connections, 
 public enum ShortcutAction: String, CaseIterable, Identifiable {
     case newTab, closeTab, nextTab, previousTab
     case selectTab1, selectTab2, selectTab3, selectTab4, selectTab5, selectTab6, selectTab7, selectTab8, selectTab9
-    case connectionPicker, newSSH, openTerminalsWorkspace, toggleSidebar, find, searchNext, searchPrevious, closeSearch
+    case connectionPicker, newSSH, openTerminalsWorkspace, connectTerminalsWorkspace, toggleSidebar, find, searchNext, searchPrevious, closeSearch
     case copy, paste, selectAll, copyOrInterrupt, metaLeft, metaRight
     case toggleLog, showLogs, historyUp, historyDown, historyTop, historyBottom, clearHistory
     case zoomIn, zoomOut, resetZoom, showFonts, fitHeight, fullScreen, settings, hideApp, quitApp
@@ -43,6 +43,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable {
         case .connectionPicker: return "接続先を選ぶ…"
         case .newSSH: return "SSH 接続…"
         case .openTerminalsWorkspace: return "Terminals Workspace を開く"
+        case .connectTerminalsWorkspace: return "Workspace にまとめて接続"
         case .toggleSidebar: return "接続パネルを切り替える"
         case .find: return "検索…"
         case .searchNext: return "次の一致"
@@ -117,7 +118,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable {
     public func allows(_ context: ShortcutContext) -> Bool {
         switch self {
         case .copy, .paste, .selectAll, .hideApp, .quitApp: return true
-        case .settings, .showFonts, .closeTab, .openTerminalsWorkspace: return context != .modal
+        case .settings, .showFonts, .closeTab, .openTerminalsWorkspace, .connectTerminalsWorkspace: return context != .modal
         case .searchNext, .searchPrevious, .closeSearch: return context == .search
         case .copyOrInterrupt, .metaLeft, .metaRight, .historyUp, .historyDown, .historyTop, .historyBottom, .clearHistory: return context == .terminal
         default: return context == .terminal || context == .search || context == .connections
