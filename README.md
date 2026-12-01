@@ -79,7 +79,7 @@ Option＋左右は、Meta の有効・無効とは独立して `ESC [ 1 ; 3 D` /
 
 ## 設定とログ
 
-Terminals を利用する場合は「設定 → 接続 → Terminals にログイン…」でサーバーの HTTPS URL を入力し、ブラウザでアクセスを許可します。接続パネルの「Terminals」から、保持されている端末やシェル・SSH・tmux の接続先を選べます。タブを閉じるとサーバーから切断し、端末自体を終了する場合は一覧の右クリックメニューを使います。詳しい認証方式と検証範囲は [Terminals 対応](docs/terminals.md) を参照してください。
+Terminals を利用する場合は「設定 → 接続 → Terminals にログイン…」でサーバーの HTTPS URL を入力し、ブラウザでアクセスを許可します。ログイン後は Workspace の一覧が自動で開き、保持されている端末やシェル・SSH・tmux の接続先を選べます。「設定 → 接続 → Workspace を開く」や「ファイル → Terminals Workspace を開く」からも一覧に戻れます。タブを閉じるとサーバーから切断し、端末自体を終了する場合は一覧の右クリックメニューを使います。詳しい認証方式と検証範囲は [Terminals 対応](docs/terminals.md) を参照してください。
 
 設定は `~/Library/Application Support/Terminal2/config.json`。GUI と手動編集の両方を利用でき、正常な変更は1秒以内に反映されます。不正な編集時は直前の動作設定を維持し、エラーを表示します。[設定例](config.example.json) は既定の外観と接続先の書式を示しています。SSH の資格情報やパスワードは JSON に保存せず、OpenSSH の設定・agent・対話入力を使用します。
 

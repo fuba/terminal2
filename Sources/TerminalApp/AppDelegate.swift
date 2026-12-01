@@ -158,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .previousTab: workspace.cycle(-1)
         case .newSSH: terminalWindow.showWindow(nil); workspace.showingConnect = true
         case .connectionPicker: terminalWindow.showWindow(nil); workspace.showingPicker = true
+        case .openTerminalsWorkspace: workspace.showTerminalsWorkspace()
         case .toggleSidebar: workspace.sidebarVisible.toggle()
         case .find: workspace.showingSearch = true
         case .searchNext: workspace.searchHandler?(false)
@@ -224,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         app.addItem(servicesItem); NSApp.servicesMenu = services
         app.addItem(.separator()); add(.hideApp, to: app); add(.quitApp, to: app)
         let file = menu("ファイル")
-        for action in [ShortcutAction.newTab, .newSSH, .connectionPicker, .closeTab, .toggleLog, .showLogs] { add(action, to: file) }
+        for action in [ShortcutAction.newTab, .newSSH, .openTerminalsWorkspace, .connectionPicker, .closeTab, .toggleLog, .showLogs] { add(action, to: file) }
         let edit = menu("編集")
         for action in [ShortcutAction.copy, .paste, .selectAll] { add(action, to: edit) }
         edit.addItem(.separator()); add(.find, to: edit)

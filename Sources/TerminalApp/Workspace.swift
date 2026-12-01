@@ -19,6 +19,7 @@ final class Workspace: ObservableObject {
     @Published var showingBookmark = false
     @Published var showingPicker = false
     @Published var showingTerminalsLogin = false
+    @Published var connectionQuery = ""
     @Published var showingSearch = false
     @Published var error: String?
     let availableShells = Shell.available()

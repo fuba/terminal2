@@ -9,16 +9,22 @@ struct TerminalsSidebar: View {
     @State private var closingOrigin = ""
 
     private func matches(_ text: String) -> Bool { query.isEmpty || text.localizedCaseInsensitiveContains(query) }
+    private var matchingRecords: [TerminalsRecord] { store.records.filter { matches($0.displayName) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Terminals").fontWeight(.semibold)
+                Text("Terminals Workspace").fontWeight(.semibold)
                 Spacer()
                 if store.refreshing { ProgressView().controlSize(.small) }
             }.foregroundStyle(.secondary).padding(.top, 10)
             if store.client != nil {
-                ForEach(store.records.filter { matches($0.displayName) }) { record in
+                Text("開いている端末").foregroundStyle(.secondary)
+                if matchingRecords.isEmpty && !store.refreshing && store.error == nil {
+                    Text(query.isEmpty ? "開いている端末はありません" : "一致する端末はありません")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(matchingRecords) { record in
                     Button { workspace.open(.terminals(origin: store.client?.profile.origin ?? "", record: record)) } label: {
                         HStack(spacing: 7) {
                             Image(systemName: record.ended ? "stop.circle" : "terminal")
@@ -35,6 +41,7 @@ struct TerminalsSidebar: View {
                         }
                     }
                 }
+                Text("接続先").foregroundStyle(.secondary).padding(.top, 4)
                 ForEach(store.hosts) { host in
                     let hostMatches = matches(host.label) || matches(host.machine?.label ?? "")
                     if host.canOpenShell && hostMatches {
@@ -89,6 +96,7 @@ struct TerminalsSettings: View {
             if let origin = workspace.configuration.terminalsOrigin {
                 Text(origin).textSelection(.enabled)
             }
+            Button("Workspace を開く") { workspace.showTerminalsWorkspace() }
             Button(store.client == nil ? "Terminals にログイン…" : "再ログイン…") { workspace.showingTerminalsLogin = true; workspace.windowController?.showWindow(nil) }
             if store.client != nil {
                 Button("一覧を更新") { Task { await store.refresh() } }.disabled(store.refreshing)

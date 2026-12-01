@@ -39,6 +39,25 @@ final class SidebarAndKeyboardTests: XCTestCase {
     }
 
     @MainActor
+    func testOpeningTerminalsWorkspaceShowsItsUnfilteredConnectionPanel() throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let workspace = Workspace(configurationURL: folder.appendingPathComponent("config.json"))
+        defer { workspace.shutdown() }
+        let controller = TerminalWindowController(workspace: workspace)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.delegate = nil; window.close() }
+        workspace.connectionQuery = "previous search"
+        workspace.showTerminalsWorkspace()
+        XCTAssertTrue(workspace.sidebarVisible)
+        XCTAssertTrue(try XCTUnwrap(controller.connectionPanel).isVisible)
+        XCTAssertTrue(workspace.connectionQuery.isEmpty)
+        XCTAssertFalse(window.frame.intersects(try XCTUnwrap(controller.connectionPanel).frame))
+    }
+
+    @MainActor
     func testTranslucentTerminalFillsWindowWidthBelowOpaqueTitlebar() async throws {
         _ = NSApplication.shared
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

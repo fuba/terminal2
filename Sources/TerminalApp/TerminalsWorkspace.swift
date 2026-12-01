@@ -169,7 +169,15 @@ extension Workspace {
         config.terminalsOrigin = origin
         config.terminalsIssuer = try? TerminalsOAuthMetadata.origin(issuer)
         configuration = config
+        showTerminalsWorkspace()
         return true
+    }
+
+    func showTerminalsWorkspace() {
+        connectionQuery = ""
+        windowController?.showWindow(nil)
+        if !sidebarVisible { sidebarVisible = true }
+        Task { await terminals.refresh() }
     }
 
     func openTerminals(_ record: TerminalsRecord) {
