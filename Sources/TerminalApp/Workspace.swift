@@ -18,6 +18,7 @@ final class Workspace: ObservableObject {
     @Published var showingConnect = false
     @Published var showingBookmark = false
     @Published var showingPicker = false
+    @Published var showingTerminalsLogin = false
     @Published var showingSearch = false
     @Published var error: String?
     let availableShells = Shell.available()
@@ -25,6 +26,7 @@ final class Workspace: ObservableObject {
     var searchHandler: ((Bool) -> Void)?
     weak var windowController: TerminalWindowController?
     var onConfigurationChanged: (() -> Void)?
+    let terminals = TerminalsWorkspace()
     private var configurationData: Data?
     private var watchTimer: Timer?
     private var applyingExternal = false
@@ -53,6 +55,7 @@ final class Workspace: ObservableObject {
             MainActor.assumeIsolated { self?.reloadConfiguration() }
         }
         Task { await refreshDiscovery() }
+        terminals.restore(origin: configuration.terminalsOrigin)
     }
 
     private func configurationChanged() {
@@ -91,9 +94,22 @@ final class Workspace: ObservableObject {
         reloadSSH()
         do { peers = try await TailscalePeer.discover(); discoveryError = nil }
         catch { discoveryError = error.localizedDescription; Diagnostics.log("Tailscale discovery: \(error)") }
+        await terminals.refresh()
     }
     func open(_ target: LaunchTarget? = nil, directory: String? = nil) {
         let target = target ?? .shell(configuration.shell)
+        if case .terminals(let origin, let record) = target {
+            guard terminals.client?.profile.origin == origin else { error = "この端末の Terminals サーバーにログインしてください。"; return }
+            if let session = sessions.first(where: { $0.target.id == target.id && $0.running }) { select(session.id); return }
+            Task {
+                guard await terminals.refresh(), terminals.client?.profile.origin == origin else { return }
+                guard let current = terminals.records.first(where: { $0.id == record.id && $0.target == record.target }) else {
+                    error = "Terminals の端末が見つかりません。一覧から選び直してください。"; return
+                }
+                openTerminals(current)
+            }
+            return
+        }
         var cwd = directory
         if cwd == nil, let selected, case .ssh = selected.target {} else if cwd == nil { cwd = selected?.directory }
         if let candidate = cwd, !FileManager.default.fileExists(atPath: candidate) { cwd = nil }
