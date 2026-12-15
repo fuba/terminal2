@@ -7,7 +7,6 @@ struct WorkspaceView: View {
     @ObservedObject var workspace: Workspace
     var body: some View {
         VStack(spacing: 0) {
-            TabStrip(workspace: workspace)
             if let session = workspace.selected {
                 SessionPane(session: session, workspace: workspace).id(session.id)
             }
@@ -16,7 +15,7 @@ struct WorkspaceView: View {
         .clipped()
         .preferredColorScheme(NSColor(hex: workspace.configuration.background).isLight ? .light : .dark)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await workspace.terminals.refresh() }
+            Task { await workspace.syncPersistent(); await workspace.terminals.refresh() }
         }
         .sheet(isPresented: $workspace.showingConnect) { ConnectSheet(workspace: workspace) }
         .sheet(isPresented: $workspace.showingBookmark) { BookmarkSheet(workspace: workspace) }
@@ -28,70 +27,64 @@ struct WorkspaceView: View {
     }
 }
 
-struct TabStrip: View {
-    @ObservedObject var workspace: Workspace
-    var body: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                ScrollViewReader { proxy in
-                    HStack(spacing: 4) {
-                        ForEach(Array(workspace.sessions.enumerated()), id: \.element.id) { index, session in
-                            TabButton(session: session, shortcut: index < 9 ? workspace.configuration.binding(for: ShortcutAction(rawValue: "selectTab\(index + 1)")!).display : "", selected: workspace.selectedID == session.id,
-                                      select: { workspace.select(session.id) }, close: { workspace.close(session) })
-                                .id(session.id)
-                        }
-                    }
-                    .padding(6)
-                    .onChange(of: workspace.selectedID) { _, id in if let id { proxy.scrollTo(id) } }
-                }
-            }
-            Menu {
-                Button("新しいタブ", systemImage: "plus") { workspace.open() }
-                Divider()
-                ForEach(workspace.shells, id: \.self) { path in
-                    Button(URL(fileURLWithPath: path).lastPathComponent) { workspace.open(.shell(path)) }
-                }
-                Button("シェルを追加…") { workspace.addShell() }
-                Divider()
-                Button("SSH 接続…", systemImage: "network") { workspace.showingConnect = true }
-                Button("Terminals Workspace を開く", systemImage: "rectangle.connected.to.line.below") { workspace.showTerminalsWorkspace() }
-                Button("接続を選ぶ…", systemImage: "list.bullet") { workspace.showingPicker = true }
-            } label: { Image(systemName: "chevron.down").frame(width: 28, height: 28) }
-                .menuStyle(.borderlessButton).fixedSize().help("新しいセッション")
-                .padding(.trailing, 8)
-        }
-        .background(.bar)
-    }
-}
-
-struct TabButton: View {
+struct SessionRow: View {
     @ObservedObject var session: TerminalSession
-    let shortcut: String
-    let selected: Bool
-    let select: () -> Void
-    let close: () -> Void
+    @ObservedObject var workspace: Workspace
+    let index: Int
+    @State private var confirmEnd = false
+
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: select) {
+        let selected = workspace.selectedID == session.id
+        let remote = session.target.persistent
+        HStack(spacing: 4) {
+            Button { workspace.select(session.id) } label: {
                 HStack(spacing: 7) {
                     Image(systemName: session.recording ? "record.circle.fill" : session.target.symbol)
-                        .foregroundStyle(session.recording ? .red : (selected ? .primary : .secondary))
-                    Text(session.title).lineLimit(2).multilineTextAlignment(.leading)
-                    if !shortcut.isEmpty && shortcut != "未割り当て" { Text(shortcut).font(.system(size: 12)).foregroundStyle(.tertiary) }
-                }.frame(minHeight: 26).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 24) }
-                .buttonStyle(.plain).foregroundStyle(.secondary).help("タブを閉じる")
-                .accessibilityLabel("\(session.title) を" + (session.target.isTerminals ? "切断する" : "閉じる"))
+                        .foregroundStyle(session.recording ? Color.red : .secondary)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(session.title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                            .fontWeight(selected ? .semibold : .regular)
+                        if let remote {
+                            Text([remote.machine, remote.agent?.kind, remote.agent?.state, remote.status == "running" ? nil : remote.status].compactMap { $0 }.joined(separator: " · "))
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if index < 9, let action = ShortcutAction(rawValue: "selectTab\(index + 1)"),
+                       !workspace.configuration.binding(for: action).isEmpty {
+                        Text(workspace.configuration.binding(for: action).display).foregroundStyle(.secondary)
+                    }
+                }.frame(minHeight: 28).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+            Button { workspace.close(session) } label: { Image(systemName: "xmark").frame(width: 22, height: 24) }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel(session.title + (session.target.isTerminals ? " を切断" : " を閉じる"))
         }
-        .padding(.leading, 10).padding(.trailing, 3).padding(.vertical, 4)
-        .glassEffect(selected ? .regular : .identity, in: .rect(cornerRadius: 8))
-        .help(session.title)
+        .padding(.leading, 7).padding(.trailing, 3).padding(.vertical, 2)
+        .background(selected ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 7))
         .contextMenu {
-            Button("新しいタブで開く") { (NSApp.delegate as? AppDelegate)?.workspace.open(session.target) }
+            Button("このセッションを表示") { workspace.select(session.id) }
+            if !session.target.isTerminals {
+                Button("新しいセッションで開く") { workspace.open(session.target) }
+            } else if !session.running {
+                Button("再接続") { workspace.open(session.target) }
+            }
             Button(session.recording ? "ログを停止" : "ログを記録") { session.toggleLog() }
+            Button("ペースト") { workspace.select(session.id); session.pasteClipboard() }
             Divider()
-            Button("閉じる", role: .destructive, action: close)
+            Button(session.target.isTerminals ? "切断" : "閉じる", role: .destructive) { workspace.close(session) }
+            if case .terminals = session.target {
+                Button("サーバーの端末を終了…", role: .destructive) { confirmEnd = true }
+            }
+        }
+        .confirmationDialog("この端末をサーバーで終了しますか？", isPresented: $confirmEnd, titleVisibility: .visible) {
+            if case .terminals(let origin, let record) = session.target {
+                Button("端末を終了", role: .destructive) {
+                    Task { await workspace.deleteTerminals(record, origin: origin) }
+                }
+            }
+            Button("キャンセル", role: .cancel) {}
         }
     }
 }
@@ -104,47 +97,58 @@ struct ConnectionSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                TextField("接続を検索", text: $workspace.connectionQuery).textFieldStyle(.roundedBorder)
-                Button { Task { await workspace.refreshDiscovery() } } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 24) }
+                TextField("セッション・接続先を検索", text: $workspace.connectionQuery).textFieldStyle(.roundedBorder)
+                Button { Task { await workspace.syncPersistent(); await workspace.refreshDiscovery() } } label: { Image(systemName: "arrow.clockwise").frame(width: 22, height: 24) }
                     .buttonStyle(.plain).help("再読み込み")
                 Button { workspace.sidebarVisible = false } label: { Image(systemName: "xmark").frame(width: 22, height: 24) }
                     .buttonStyle(.plain).help("接続パネルを閉じる")
             }.padding(10)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    let favorites = unique(workspace.targets.filter { workspace.configuration.favorites.contains($0.id) && matches($0.name) })
-                    if !favorites.isEmpty {
-                        heading("お気に入り")
-                        ForEach(favorites) { row($0, pinned: true) }
-                    }
-                    TerminalsSidebar(workspace: workspace, store: workspace.terminals, query: query)
-                    heading("SSH")
-                    ForEach(workspace.sshProfiles.filter { matches($0.name) }) { row(.ssh($0)) }
-                    Button { workspace.showingConnect = true } label: { Label("接続を追加…", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3) }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 8)
-                    if !workspace.peers.isEmpty {
-                        heading("Tailscale")
-                        ForEach(workspace.peers.filter { matches($0.name) }) { peer in
-                            row(.ssh(SSHProfile(name: peer.name, host: peer.host)), online: peer.online)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        heading("セッション")
+                        ForEach(Array(workspace.sessions.enumerated()), id: \.element.id) { index, session in
+                            if matches(session.title) || matches(session.target.name) || matches(session.target.persistent?.machine ?? "") {
+                                SessionRow(session: session, workspace: workspace, index: index).id(session.id)
+                            }
                         }
-                    }
-                    let bookmarks = workspace.configuration.bookmarks.filter { matches($0.name) }
-                    if !bookmarks.isEmpty {
-                        heading("ブックマーク")
-                        ForEach(bookmarks) { bookmark in
-                            if let target = bookmarkTarget(bookmark) { row(target) }
+                        let favorites = unique(workspace.targets.filter { workspace.configuration.favorites.contains($0.id) && matches($0.name) })
+                        if !favorites.isEmpty {
+                            heading("お気に入り")
+                            ForEach(favorites) { row($0, pinned: true) }
                         }
-                    }
-                    heading("シェル")
-                    ForEach(workspace.shells.filter { matches($0) }, id: \.self) { row(.shell($0)) }
-                    Menu {
-                        ForEach(workspace.availableShells.filter { !workspace.configuration.localShells.contains($0) }, id: \.self) { path in
-                            Button(path) { workspace.configuration.localShells.append(path) }
+                        TerminalsSidebar(workspace: workspace, store: workspace.terminals, query: query)
+                        heading("SSH")
+                        ForEach(workspace.sshProfiles.filter { matches($0.name) }) { row(.ssh($0)) }
+                        Button { workspace.showingConnect = true } label: { Label("接続を追加…", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3) }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 8)
+                        if !workspace.peers.isEmpty {
+                            heading("Tailscale")
+                            ForEach(workspace.peers.filter { matches($0.name) }) { peer in
+                                row(.ssh(SSHProfile(name: peer.name, host: peer.host)), online: peer.online)
+                            }
                         }
-                        Button("ファイルから追加…") { workspace.addShell() }
-                    } label: { Label("シェルを追加…", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading) }
-                        .menuStyle(.borderlessButton).padding(.horizontal, 8).padding(.vertical, 4)
-                }.padding(.horizontal, 8).padding(.bottom, 10)
+                        let bookmarks = workspace.configuration.bookmarks.filter { matches($0.name) }
+                        if !bookmarks.isEmpty {
+                            heading("ブックマーク")
+                            ForEach(bookmarks) { bookmark in
+                                if let target = bookmarkTarget(bookmark) { row(target) }
+                            }
+                        }
+                        heading("シェル")
+                        ForEach(workspace.shells.filter { matches($0) }, id: \.self) { row(.shell($0)) }
+                        Menu {
+                            ForEach(workspace.availableShells.filter { !workspace.configuration.localShells.contains($0) }, id: \.self) { path in
+                                Button(path) { workspace.configuration.localShells.append(path) }
+                            }
+                            Button("ファイルから追加…") { workspace.addShell() }
+                        } label: { Label("シェルを追加…", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading) }
+                            .menuStyle(.borderlessButton).padding(.horizontal, 8).padding(.vertical, 4)
+                    }.padding(.horizontal, 8).padding(.bottom, 10)
+                }
+                .onChange(of: workspace.selectedID, initial: true) { _, id in
+                    if let id { proxy.scrollTo(id) }
+                }
             }
             if let error = workspace.discoveryError {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary).padding(10).textSelection(.enabled)
@@ -184,7 +188,7 @@ struct ConnectionSidebar: View {
         .background(hovered == target.id ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .onHover { hovered = $0 ? target.id : nil }
         .contextMenu {
-            Button("新しいタブで開く") { workspace.open(target) }
+            Button("新しいセッションで開く") { workspace.open(target) }
             Button(workspace.configuration.favorites.contains(target.id) ? "お気に入りから外す" : "お気に入りに追加", systemImage: "star") { workspace.favorite(target) }
         }
     }
@@ -215,13 +219,13 @@ struct SessionPane: View {
                 Text(session.status.isEmpty ? session.directory.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~", options: .anchored) : session.status)
                     .lineLimit(2).textSelection(.enabled)
                 Spacer(minLength: 4)
-                if !session.running {
-                    Button("再接続") { workspace.open(session.target, directory: session.directory); workspace.close(session) }.buttonStyle(.link)
+                if !session.running && !session.connectingTerminals {
+                    Button("再接続") { workspace.open(session.target, directory: session.directory); if !session.target.isTerminals { workspace.close(session) } }.buttonStyle(.link)
                 }
                 Button { session.toggleLog() } label: { Image(systemName: session.recording ? "record.circle.fill" : "record.circle").foregroundStyle(session.recording ? Color.red : .secondary) }
                     .buttonStyle(.plain).help((session.recording ? "ログを停止 " : "ログを記録 ") + workspace.configuration.binding(for: .toggleLog).display)
                 Text(session.metalActive ? "Metal" : "Core Graphics").foregroundStyle(.tertiary)
-                Text("\(session.columns) × \(session.rows)").monospacedDigit().foregroundStyle(.secondary)
+                Text(session.gridLabel).monospacedDigit().foregroundStyle(.secondary)
             }
             .font(.system(size: 12)).padding(.horizontal, 14).padding(.vertical, 7)
             .background(.bar)

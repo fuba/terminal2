@@ -9,7 +9,11 @@ struct TerminalsSidebar: View {
     @State private var closingOrigin = ""
 
     private func matches(_ text: String) -> Bool { query.isEmpty || text.localizedCaseInsensitiveContains(query) }
-    private var matchingRecords: [TerminalsRecord] { store.records.filter { matches($0.displayName) } }
+    private var matchingRecords: [TerminalsRecord] { store.records.filter { record in
+        matches(record.displayName) && !workspace.sessions.contains {
+            $0.target.id == LaunchTarget.terminals(origin: store.client?.profile.origin ?? "", record: record).id
+        }
+    } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -21,11 +25,15 @@ struct TerminalsSidebar: View {
             if store.client != nil {
                 Button("Workspace にまとめて接続") { Task { await workspace.connectTerminalsWorkspace() } }
                     .disabled(store.connectingAll || store.opening || store.signingIn)
-                Text("開いている端末").foregroundStyle(.secondary)
-                if matchingRecords.isEmpty && !store.refreshing && store.error == nil {
-                    Text(query.isEmpty ? "開いている端末はありません" : "一致する端末はありません")
-                        .foregroundStyle(.secondary)
+                if let error = workspace.persistentError {
+                    Text("永続セッション — " + error).foregroundStyle(.secondary).textSelection(.enabled)
                 }
+                ForEach(workspace.detachedPersistent.filter { matches($0.displayName) }) { item in
+                    Button { workspace.open(.persistent(origin: store.client?.profile.origin ?? "", record: item)) } label: {
+                        Label(item.displayName, systemImage: "arrow.clockwise").frame(minHeight: 24)
+                    }.buttonStyle(.plain)
+                }
+                if !matchingRecords.isEmpty { Text("サーバーに残っている端末").foregroundStyle(.secondary) }
                 ForEach(matchingRecords) { record in
                     Button { workspace.open(.terminals(origin: store.client?.profile.origin ?? "", record: record)) } label: {
                         HStack(spacing: 7) {

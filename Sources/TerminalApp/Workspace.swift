@@ -5,7 +5,14 @@ import TerminalCore
 @MainActor
 final class Workspace: ObservableObject {
     @Published var sessions: [TerminalSession] = []
-    @Published var selectedID: UUID?
+    @Published var selectedID: UUID? {
+        willSet { if newValue != selectedID { selected?.releaseControl() } }
+    }
+    var syncRevision = UUID()
+    var persistentTask: Task<Void, Never>?
+    @Published var detachedPersistent: [PersistentTerminal] = []
+    @Published var persistentError: String?
+    var hiddenIDs = Set<String>()
     @Published var configuration = Configuration() {
         didSet { configurationChanged() }
     }
@@ -57,7 +64,7 @@ final class Workspace: ObservableObject {
         }
         Task { await refreshDiscovery() }
         terminals.restore(origin: configuration.terminalsOrigin)
-        if terminals.client != nil { Task { await connectTerminalsWorkspace() } }
+        if terminals.client != nil { beginWorkspaceSync() }
     }
 
     private func configurationChanged() {
@@ -100,6 +107,17 @@ final class Workspace: ObservableObject {
     }
     func open(_ target: LaunchTarget? = nil, directory: String? = nil) {
         let target = target ?? .shell(configuration.shell)
+        if case .persistent(let origin, let record) = target {
+            guard let client = terminals.client, client.profile.origin == origin else { return }
+            hiddenIDs.remove(target.id)
+            detachedPersistent.removeAll { $0.id == record.id }
+            let session = sessions.first { $0.target.id == target.id } ?? TerminalSession(target: target, configuration: configuration, terminalsClient: client)
+            if !sessions.contains(where: { $0 === session }) { sessions.append(session) }
+            session.workspace = self
+            session.reconnectTerminals(client: client)
+            select(session.id)
+            return
+        }
         if case .terminals(let origin, let record) = target {
             guard terminals.client?.profile.origin == origin else { error = "この端末の Terminals サーバーにログインしてください。"; return }
             if let session = sessions.first(where: { $0.target.id == target.id && $0.running }) { select(session.id); return }
@@ -116,17 +134,32 @@ final class Workspace: ObservableObject {
         if cwd == nil, let selected, case .ssh = selected.target {} else if cwd == nil { cwd = selected?.directory }
         if let candidate = cwd, !FileManager.default.fileExists(atPath: candidate) { cwd = nil }
         let session = TerminalSession(target: target, configuration: configuration, directory: cwd)
+        session.workspace = self
         sessions.append(session); selectedID = session.id
         focusSelected()
     }
     func close(_ session: TerminalSession) {
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
+        if let record = session.target.persistent {
+            hiddenIDs.insert(session.target.id)
+            detachedPersistent.append(record)
+        }
         session.close(); sessions.remove(at: index)
         if selectedID == session.id { selectedID = sessions.isEmpty ? nil : sessions[min(index, sessions.count - 1)].id }
         if sessions.isEmpty { open() }
         focusSelected()
     }
-    func select(_ id: UUID) { selectedID = id; focusSelected() }
+    func toggleSessionSidebar() {
+        if !sidebarVisible { connectionQuery = "" }
+        sidebarVisible.toggle()
+        if sidebarVisible { Task { await syncPersistent() } }
+    }
+    func select(_ id: UUID) {
+        guard sessions.contains(where: { $0.id == id }) else { return }
+        selectedID = id
+        windowController?.window?.makeKeyAndOrderFront(nil)
+        focusSelected()
+    }
     func cycle(_ delta: Int) {
         guard !sessions.isEmpty else { return }
         let index = sessions.firstIndex { $0.id == selectedID } ?? 0
@@ -164,5 +197,5 @@ final class Workspace: ObservableObject {
         guard FileManager.default.isExecutableFile(atPath: url.path) else { error = "実行可能なシェルを選択してください。"; return }
         if !configuration.localShells.contains(url.path) { configuration.localShells.append(url.path) }
     }
-    func shutdown() { watchTimer?.invalidate(); sessions.forEach { $0.close() } }
+    func shutdown() { persistentTask?.cancel(); watchTimer?.invalidate(); sessions.forEach { $0.close() } }
 }

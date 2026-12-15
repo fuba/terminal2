@@ -5,7 +5,7 @@
 | 元の機能 | macOS での対応 | 実装 |
 | --- | --- | --- |
 | Direct2D / DirectWrite、ClearType、DPI、CJK | Metal / Core Graphics、Core Text、Retina、システムフォールバック | SwiftTerm、TerminalSession |
-| タブと新規タブメニュー | ネイティブメニュー、タブ列、サイドバー、接続検索 | WorkspaceView、AppDelegate |
+| タブと新規タブメニュー | ネイティブメニュー、サイドバーのセッション一覧、接続検索 | WorkspaceView、AppDelegate |
 | ConPTY と Windows シェル自動検出 | Unix PTY と /etc/shells、zsh / bash / fish / nu / pwsh の実行ファイル検出 | LocalProcess、Shell.available |
 | SSH と SSH 設定読み込み | 標準 OpenSSH、Host / Include の候補検出、設定本体の解釈は ssh に委譲 | SSH、Discovery |
 | 鍵・パスフレーズ・パスワード認証 | OpenSSH の PTY 対話、ssh-agent | TerminalSession |
@@ -28,7 +28,7 @@
 | 遅いフレームの性能ログ | パース時間、SwiftTerm の実測描画・IO 分布、15秒ごとの遅い区間記録 | Diagnostics、TerminalProfiling |
 | アプリから独立した選択 / コピー | クリック・ドラッグをローカル処理、⌘C、選択中の ⌃C | NativeTerminalView、イベント監視 |
 | ホイールのアプリ送信 / ⇧ホイール履歴 | SwiftTerm の通常ルーティング、⇧は常にローカル | AppDelegate |
-| 右クリックペースト、URL の修飾クリック | 右クリックでペースト、⌘クリックでブラウザ、HTTP(S) / mailto に限定 | NativeTerminalView、requestOpenLink |
+| 右クリックペースト、URL の修飾クリック | 右クリックでサイドバー、Shift＋右クリックでペースト、⌘クリックでブラウザ、HTTP(S) / mailto に限定 | NativeTerminalView、requestOpenLink |
 | Explorer の Open in Terminal | Finder サービス Open in Terminal2、フォルダ起動引数 | Info.plist、AppDelegate |
 
 ## 意図的なプラットフォーム差

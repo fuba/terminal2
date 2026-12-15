@@ -131,6 +131,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSTo
         adjustingFrame = false
         positionSidebar()
     }
+    func windowDidResignKey(_ notification: Notification) { workspace.selected?.releaseControl() }
     func windowDidMove(_ notification: Notification) { positionSidebar(); savePosition() }
     func windowDidResize(_ notification: Notification) {
         if window?.isOpaque == false { updateWindowBackground() }
@@ -217,7 +218,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSTo
         case "sidebar": name = "サイドバー"; image = "sidebar.left"; action = #selector(toggleSidebar)
         case "connect": name = "SSH 接続"; image = "network"; action = #selector(connect)
         case "search": name = "検索"; image = "magnifyingglass"; action = #selector(find)
-        case "newTab": name = "新しいタブ"; image = "plus"; action = #selector(newTab)
+        case "newTab": name = "新しいセッション"; image = "plus"; action = #selector(newTab)
         case "settings": name = "設定"; image = "slider.horizontal.3"; action = #selector(settings)
         default: return nil
         }
@@ -225,7 +226,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSTo
         item.target = self; item.action = action
         return item
     }
-    @objc private func toggleSidebar() { workspace.sidebarVisible.toggle() }
+    @objc private func toggleSidebar() { workspace.toggleSessionSidebar() }
     @objc private func connect() { workspace.showingConnect = true }
     @objc private func find() { workspace.showingSearch.toggle() }
     @objc private func newTab() { workspace.open() }

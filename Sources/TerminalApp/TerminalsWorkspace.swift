@@ -228,7 +228,7 @@ extension Workspace {
         config.terminalsIssuer = try? TerminalsOAuthMetadata.origin(issuer)
         configuration = config
         showTerminalsWorkspace()
-        Task { await connectTerminalsWorkspace() }
+        beginWorkspaceSync()
         return true
     }
 
@@ -269,14 +269,21 @@ extension Workspace {
                 session = TerminalSession(target: .terminals(origin: origin, record: record), configuration: configuration, terminalsClient: client)
                 sessions.append(session)
             }
+            session.workspace = self
             if !attached.contains(where: { $0 === session }) { attached.append(session) }
         }
-        if let first = attached.first, !preserveSelection || !attached.contains(where: { $0.id == selectedID }) { selectedID = first.id }
+        if let first = attached.first, !preserveSelection || selected == nil { selectedID = first.id }
         focusSelected()
         return attached
     }
 
     func connectTerminalsWorkspace() async {
+        hiddenIDs.removeAll()
+        await syncPersistent()
+        await connectLegacyWorkspace()
+    }
+
+    func connectLegacyWorkspace() async {
         guard terminals.client != nil, !terminals.connectingAll else { return }
         do {
             let result = try await terminals.openAll(configuration: configuration)

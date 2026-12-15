@@ -7,12 +7,14 @@ enum LaunchTarget: Identifiable, Equatable {
     case shell(String)
     case command(String, String)
     case ssh(SSHProfile)
+    case persistent(origin: String, record: PersistentTerminal)
     case terminals(origin: String, record: TerminalsRecord)
     var id: String {
         switch self {
         case .shell(let path): return "shell:" + path
         case .command(let name, _): return "bookmark:" + name
         case .ssh(let profile): return profile.id
+        case .persistent(let origin, let record): return "persistent:" + origin + ":" + record.id
         case .terminals(let origin, let record): return "terminals:" + origin + ":" + String(record.id)
         }
     }
@@ -21,17 +23,20 @@ enum LaunchTarget: Identifiable, Equatable {
         case .shell(let path): return URL(fileURLWithPath: path).lastPathComponent
         case .command(let name, _): return name
         case .ssh(let profile): return profile.name
+        case .persistent(_, let record): return record.displayName
         case .terminals(_, let record): return record.displayName
         }
     }
     var symbol: String {
         switch self {
         case .ssh: return "network"
+        case .persistent: return "display"
         case .terminals: return "rectangle.connected.to.line.below"
         default: return "terminal"
         }
     }
-    var isTerminals: Bool { if case .terminals = self { return true }; return false }
+    var persistent: PersistentTerminal? { if case .persistent(_, let item) = self { return item }; return nil }
+    var isTerminals: Bool { if case .terminals = self { return true }; return persistent != nil }
 }
 
 /// LocalProcess delivers all callbacks on the main queue; window-size reads may occur off-queue.
@@ -58,7 +63,7 @@ private final class ProcessBridge: LocalProcessDelegate {
 @MainActor
 final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalViewDelegate {
     let id = UUID()
-    private(set) var target: LaunchTarget
+    @Published private(set) var target: LaunchTarget
     let terminal: NativeTerminalView
     @Published var title: String
     @Published var directory: String
@@ -66,8 +71,9 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
     @Published var recording = false
     @Published var status = ""
     @Published var error: String?
-    @Published var columns: Int
-    @Published var rows: Int
+    private(set) var columns: Int
+    private(set) var rows: Int
+    @Published private(set) var gridLabel = ""
     @Published var metalActive = false
     private(set) var process: LocalProcess!
     private let bridge = ProcessBridge()
@@ -78,6 +84,8 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
     private var closed = false
     private var pasting = false
     private var terminalsClient: TerminalsClient?
+    weak var workspace: Workspace?
+    private var pendingInput = Data()
     private var terminalsStream: TerminalsStream?
     private var displaySize = (cols: 80, rows: 24)
     private var synchronizingScreen = false
@@ -89,6 +97,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
         title = target.name
         self.directory = directory ?? FileManager.default.homeDirectoryForCurrentUser.path
         columns = configuration.columns; rows = configuration.rows
+        gridLabel = "\(configuration.columns) × \(configuration.rows)"
         let options = TerminalOptions(cols: configuration.columns, rows: configuration.rows, cursorStyle: .blinkBar, scrollback: configuration.scrollback)
         terminal = NativeTerminalView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600), options: options, serverHandlesQueries: target.isTerminals)
         super.init()
@@ -123,6 +132,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
     }
 
     func start(configuration: Configuration) {
+        guard !closed else { return }
         guard !started else { apply(configuration); return }
         started = true
         apply(configuration)
@@ -147,7 +157,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
                 let connection = SSHConnection(profile: profile, socket: folder.appendingPathComponent("s").path)
                 sshConnection = connection
                 executable = "/usr/bin/ssh"; arguments = connection.interactiveArguments
-            case .terminals: return
+            case .terminals, .persistent: return
             }
             var environment = ProcessInfo.processInfo.environment
             environment["TERM"] = "xterm-256color"
@@ -194,6 +204,7 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
     func close() {
         guard !closed else { return }
         closed = true
+        pendingInput.removeAll()
         process.terminate()
         terminalsStream?.disconnect()
         terminalsStream = nil
@@ -222,12 +233,33 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
         title = record.displayName
     }
 
-    private func startTerminals() {
-        guard case .terminals(let origin, let record) = target, let client = terminalsClient,
-              client.profile.origin == origin else { return }
+    func updatePersistent(_ item: PersistentTerminal) {
+        guard case .persistent(let origin, let old) = target, old.id == item.id, old != item else { return }
+        target = .persistent(origin: origin, record: item)
+        if old.displayName != item.displayName { title = item.displayName }
+    }
+
+    var isObserving: Bool { terminalsStream?.observing == true }
+
+    func releaseControl() {
+        guard target.persistent != nil, terminalsStream?.observing == false, !closed else { return }
+        pendingInput.removeAll()
+        startTerminals()
+    }
+
+    private func startTerminals(writable: Bool = false) {
+        guard let client = terminalsClient, !closed else { return }
+        terminalsStream?.disconnect()
         running = false; connectingTerminals = true; status = "Terminals に接続中…"
         do {
-            let stream = try client.connect(record.id)
+            let stream: TerminalsStream
+            switch target {
+            case .terminals(let origin, let record) where origin == client.profile.origin:
+                stream = try client.connect(record.id)
+            case .persistent(let origin, let record) where origin == client.profile.origin:
+                stream = try client.connect(record, observing: !writable)
+            default: throw TerminalError.message("Terminals の接続先が一致しません。")
+            }
             terminalsStream = stream
             stream.onEvent = { [weak self, weak stream] event in
                 guard let self, !self.closed, self.terminalsStream === stream else { return }
@@ -241,19 +273,29 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
                 case .bytes(let bytes): self.receive(bytes)
                 case .ready:
                     self.running = true; self.connectingTerminals = false; self.status = ""
+                    if stream?.observing == true { self.status = "閲覧中" }
                     stream?.resize(cols: self.displaySize.cols, rows: self.displaySize.rows)
+                    if !self.pendingInput.isEmpty {
+                        stream?.send(self.pendingInput)
+                        self.pendingInput.removeAll()
+                    }
                 case .closed(let code):
                     self.running = false; self.connectingTerminals = false
+                    self.pendingInput.removeAll()
+                    if writable { self.startTerminals(); return }
                     switch code {
                     case 4001: self.status = "別のクライアントに操作が移りました"
                     case 1000: self.status = "サーバーの端末は終了しました"
                     default: self.status = "接続が終了しました（\(code)）"
                     }
-                case .failed(let message): self.running = false; self.connectingTerminals = false; self.status = message
+                case .failed(let message):
+                    self.pendingInput.removeAll()
+                    self.running = false; self.connectingTerminals = false; self.status = message
+                    if writable { self.startTerminals() }
                 }
             }
             stream.start()
-        } catch { connectingTerminals = false; status = error.localizedDescription }
+        } catch { pendingInput.removeAll(); connectingTerminals = false; status = error.localizedDescription }
     }
     private func cleanupSocket() {
         if let folder = socketDirectory { try? FileManager.default.removeItem(at: folder); socketDirectory = nil }
@@ -339,6 +381,12 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
             return
         }
         columns = newCols; rows = newRows
+        // AppKit can resize the view inside a SwiftUI layout pass.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.columns == newCols, self.rows == newRows else { return }
+            let label = "\(newCols) × \(newRows)"
+            if self.gridLabel != label { self.gridLabel = label }
+        }
         if target.isTerminals {
             if !synchronizingScreen {
                 displaySize = (newCols, newRows)
@@ -356,7 +404,13 @@ final class TerminalSession: NSObject, ObservableObject, Identifiable, TerminalV
     }
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         guard !closed else { return }
-        if target.isTerminals { terminalsStream?.send(Data(data)) }
+        if target.persistent != nil, terminalsStream?.observing == true || connectingTerminals {
+            guard !data.isEmpty, pendingInput.count + data.count <= 1024 * 1024 else {
+                error = "送信する入力が大きすぎます。"; return
+            }
+            pendingInput.append(contentsOf: data)
+            if terminalsStream?.observing == true { startTerminals(writable: true) }
+        } else if target.isTerminals { terminalsStream?.send(Data(data)) }
         else { process.send(data: data) }
     }
     func scrolled(source: TerminalView, position: Double) {}
@@ -397,7 +451,10 @@ final class NativeTerminalView: TerminalView {
     }
     override func accessibilitySelectedText() -> String? { getSelection() }
     override func paste(_ sender: Any) { session?.pasteClipboard() }
-    override func rightMouseDown(with event: NSEvent) { session?.pasteClipboard() }
+    override func rightMouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.shift) { session?.pasteClipboard() }
+        else { session?.workspace?.toggleSessionSidebar() }
+    }
     override func rightMouseUp(with event: NSEvent) {}
     override func rightMouseDragged(with event: NSEvent) {}
     override func mouseDown(with event: NSEvent) {
@@ -450,7 +507,8 @@ final class NativeTerminalView: TerminalView {
         withPointerInput { super.scrollWheel(with: event) }
     }
     func forwardMouseMoved(with event: NSEvent) {
-        withPointerInput { super.mouseMoved(with: event) }
+        if session?.isObserving == true { super.mouseMoved(with: event) }
+        else { withPointerInput { super.mouseMoved(with: event) } }
     }
     override func otherMouseDown(with event: NSEvent) { withPointerInput { super.otherMouseDown(with: event) } }
     override func otherMouseDragged(with event: NSEvent) { withPointerInput { super.otherMouseDragged(with: event) } }
