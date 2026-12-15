@@ -171,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case .connectionPicker: terminalWindow.showWindow(nil); workspace.showingPicker = true
         case .openTerminalsWorkspace: workspace.showTerminalsWorkspace()
         case .connectTerminalsWorkspace: Task { await workspace.connectTerminalsWorkspace() }
-        case .toggleSidebar: workspace.sidebarVisible.toggle()
+        case .toggleSidebar: workspace.toggleSessionSidebar()
         case .find: workspace.showingSearch = true
         case .searchNext: workspace.searchHandler?(false)
         case .searchPrevious: workspace.searchHandler?(true)

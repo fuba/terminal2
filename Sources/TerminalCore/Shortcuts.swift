@@ -36,10 +36,10 @@ public enum ShortcutAction: String, CaseIterable, Identifiable {
     public var id: String { rawValue }
     public var title: String {
         switch self {
-        case .newTab: return "新しいタブ"
-        case .closeTab: return "タブを閉じる"
-        case .nextTab: return "次のタブ"
-        case .previousTab: return "前のタブ"
+        case .newTab: return "新しいセッション"
+        case .closeTab: return "セッションを閉じる"
+        case .nextTab: return "次のセッション"
+        case .previousTab: return "前のセッション"
         case .connectionPicker: return "接続先を選ぶ…"
         case .newSSH: return "SSH 接続…"
         case .openTerminalsWorkspace: return "Terminals Workspace を開く"
@@ -71,7 +71,7 @@ public enum ShortcutAction: String, CaseIterable, Identifiable {
         case .settings: return "設定…"
         case .hideApp: return "Terminal2 を隠す"
         case .quitApp: return "Terminal2 を終了"
-        default: return "タブ \(tabIndex! + 1) を選択"
+        default: return "セッション \(tabIndex! + 1) を選択"
         }
     }
     public var tabIndex: Int? {

@@ -6,6 +6,37 @@ import TerminalCore
 
 final class TerminalsIntegrationTests: XCTestCase {
     @MainActor
+    func testPersistentObserverSwitchesControlOnInputAndReleasesIt() async throws {
+        guard let origin = ProcessInfo.processInfo.environment["TERMINALS_TEST_V2"] else {
+            throw XCTSkip("Set TERMINALS_TEST_V2 to an isolated hub with a disposable running shell")
+        }
+        let client = try TerminalsClient(profile: TerminalsProfile(origin: origin, token: ""))
+        let records = try await client.persistentSessions()
+        let item = try XCTUnwrap(records.first)
+        let writer = try client.connect(item, observing: false)
+        writer.start()
+        defer { writer.disconnect() }
+        try await waitUntil { writer.ready }
+        var config = Configuration(); config.useMetal = false
+        let session = TerminalSession(target: .persistent(origin: origin, record: item), configuration: config, terminalsClient: client)
+        defer { session.close() }
+        session.start(configuration: config)
+        try await waitUntil { session.running }
+        XCTAssertTrue(writer.ready)
+        let marker = UUID().uuidString.prefix(8)
+        session.terminal.send(txt: "printf 'SIDEBAR_%s")
+        session.terminal.send(txt: "\\n' '\(marker)'\r")
+        try await waitUntil { !writer.ready && session.terminal.visibleRowsText(0..<session.rows).joined().contains("SIDEBAR_\(marker)") }
+        session.releaseControl()
+        try await waitUntil { session.running && session.status == "閲覧中" }
+        let next = try client.connect(item, observing: false)
+        defer { next.disconnect() }
+        next.start()
+        try await waitUntil { next.ready }
+        XCTAssertTrue(session.running)
+    }
+
+    @MainActor
     func testRealBatchRestoresEveryShellAndConnectsBackgroundTabsWithoutDuplicates() async throws {
         guard let origin = ProcessInfo.processInfo.environment["TERMINALS_TEST_ORIGIN"] else { throw XCTSkip("Set TERMINALS_TEST_ORIGIN to an isolated Terminals local-auth hub") }
         let client = try TerminalsClient(profile: TerminalsProfile(origin: origin, token: ""))

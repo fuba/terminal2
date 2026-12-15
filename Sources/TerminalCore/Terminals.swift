@@ -75,7 +75,7 @@ public struct TerminalsProfile: Codable, Equatable, Sendable {
 
     public func request(path: String, method: String = "GET", webSocket: Bool = false) throws -> URLRequest {
         let profile = try validated()
-        guard path.hasPrefix("/api/v1/"), !path.contains("?"), !path.contains("#"), !path.contains(".."), !path.contains("\\") else {
+        guard path.hasPrefix("/api/v1/") || path.hasPrefix("/api/v2/"), !path.contains("?"), !path.contains("#"), !path.contains(".."), !path.contains("\\") else {
             throw TerminalError.message("Terminals の API パスが不正です。")
         }
         var components = URLComponents(string: profile.origin)!
@@ -86,7 +86,7 @@ public struct TerminalsProfile: Codable, Equatable, Sendable {
         request.timeoutInterval = 20
         request.setValue(profile.origin, forHTTPHeaderField: "Origin")
         if !profile.token.isEmpty { request.setValue(profile.token, forHTTPHeaderField: "X-Domino-SSO-Token") }
-        if let cookie = profile.workspaceCookie { request.setValue("__Host-terminals-workspace=" + cookie, forHTTPHeaderField: "Cookie") }
+        if path.hasPrefix("/api/v1/"), let cookie = profile.workspaceCookie { request.setValue("__Host-terminals-workspace=" + cookie, forHTTPHeaderField: "Cookie") }
         return request
     }
 }
@@ -238,7 +238,7 @@ public final class TerminalsClient {
             }
             throw TerminalError.message("Terminals HTTP \(response.statusCode): " + message)
         }
-        if let cookie = response.value(forHTTPHeaderField: "Set-Cookie") {
+        if request.url?.path.hasPrefix("/api/v1/") == true, let cookie = response.value(forHTTPHeaderField: "Set-Cookie") {
             var updated = profile
             try updated.acceptCookie(cookie)
             if updated != profile { try save(updated); profile = updated }
@@ -246,6 +246,19 @@ public final class TerminalsClient {
         guard data.count <= 8 * 1024 * 1024 else { throw TerminalError.message("Terminals の応答が大きすぎます。") }
         return data
     }
+    public func persistentSessions() async throws -> [PersistentTerminal] {
+        let records: [PersistentTerminal] = try await get("/api/v2/terminals")
+        let active = records.filter { !["closing", "exited"].contains($0.status) }
+        let layout: PersistentLayout? = try? await get("/api/v2/layout")
+        return layout?.ordered(active) ?? active
+    }
+
+    public func connect(_ record: PersistentTerminal, observing: Bool) throws -> TerminalsStream {
+        var request = try profile.request(path: "/api/v2/terminals/\(record.id)/connect", webSocket: true)
+        if observing { request.url = request.url?.appending(queryItems: [URLQueryItem(name: "observe", value: "true")]) }
+        return TerminalsStream(socket: session.webSocketTask(with: request), observing: observing)
+    }
+
     public func connect(_ id: UInt64) throws -> TerminalsStream {
         let request = try profile.request(path: "/api/v1/terminals/\(id)/connect", webSocket: true)
         return TerminalsStream(socket: session.webSocketTask(with: request))
@@ -270,7 +283,8 @@ public final class TerminalsStream {
     private var queuedBytes = 0
     private var closed = false
 
-    init(socket: URLSessionWebSocketTask) { self.socket = socket; socket.maximumMessageSize = 64 * 1024 }
+    public let observing: Bool
+    init(socket: URLSessionWebSocketTask, observing: Bool = false) { self.observing = observing; self.socket = socket; socket.maximumMessageSize = 64 * 1024 }
 
     public func start() {
         guard receiveTask == nil, !closed else { return }
@@ -310,13 +324,13 @@ public final class TerminalsStream {
     }
 
     public func send(_ bytes: Data) {
-        guard ready, !closed else { return }
+        guard ready, !closed, !observing else { return }
         for offset in stride(from: 0, to: bytes.count, by: 64 * 1024) {
             enqueue(.data(bytes.subdata(in: offset..<min(bytes.count, offset + 64 * 1024))))
         }
     }
     public func resize(cols: Int, rows: Int) {
-        guard ready, !closed else { return }
+        guard ready, !closed, !observing else { return }
         let cols = min(500, max(1, cols)), rows = min(250, max(1, rows))
         enqueue(.string("{\"type\":\"resize\",\"cols\":\(cols),\"rows\":\(rows)}"))
     }
